@@ -32,8 +32,9 @@ PATCH_KVER_SUPPORTED="7.1 7.2"   # kernel series this patch is verified to apply
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The stack: the lean core (the upstream candidate) and its right-tile link
 # training fix, then the stitch layer that presents both tiles as one output,
-# then its one-display and right-tile plane fixes. Each must apply cleanly to pristine source, in this order, or nothing
-# is installed.
+# then its one-display and right-tile plane fixes, the reset/VCE fixes, and
+# last the stitch's scaled modes (it is cut against all of the above). Each
+# must apply cleanly to pristine source, in this order, or nothing is installed.
 PATCH_FILE="${SCRIPT_DIR}/../patches/imac5k-lean-core-7.2.x.patch"
 EXTRA_PATCHES=("${SCRIPT_DIR}/../patches/imac5k-slave-link-align.patch"
 	"${SCRIPT_DIR}/../patches/imac5k-stitch-layer-7.x.patch"
@@ -41,7 +42,8 @@ EXTRA_PATCHES=("${SCRIPT_DIR}/../patches/imac5k-slave-link-align.patch"
 	"${SCRIPT_DIR}/../patches/imac5k-stitch-peer-attach.patch"
 	"${SCRIPT_DIR}/../patches/amdgpu-hpd-skip-during-reset.patch"
 	"${SCRIPT_DIR}/../patches/amdgpu-vce-suspend-in-reset.patch"
-	"${SCRIPT_DIR}/../patches/amdgpu-vce3-ring-align-mask.patch")
+	"${SCRIPT_DIR}/../patches/amdgpu-vce3-ring-align-mask.patch"
+	"${SCRIPT_DIR}/../patches/imac5k-stitch-scaled-modes.patch")
 # The patch set as a list of name.hash lines. Written next to the installed
 # module, so the patcher can tell a module built from an older patch set (one
 # that a fix has since changed) from a current one, and rebuild it.
