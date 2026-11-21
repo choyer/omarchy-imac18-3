@@ -2,6 +2,10 @@
 
 What changed for someone running the patcher, newest first. Small fixes count. The commit history has the detail.
 
+## 2026-11-21
+
+- **The disk-unlock prompt and boot logo come out at a sensible size at 5K.** Plymouth picks its scale from the panel's pixel density, and at 5120x2880 (217 dpi) it drew the password prompt and the boot and shutdown splash at 2x, larger than anything on the desktop at its 1.67 scale. The new `splash` module sets `DeviceScale=1` in `/etc/plymouth/plymouthd.conf` and rebuilds the boot image. Omarchy's theme switch leaves the setting alone. `--remove splash` takes back only the line it wrote. Run `./scripts/imac-patcher --apply splash` and reboot.
+
 ## 2026-11-20
 
 - **The right half of the 5K panel no longer fails link training on boot or wake.** About one boot in five, and now and then after the screen woke from DPMS, the kernel log showed `enabling link 1 failed: 15` for the panel's right half. The picture still came up, but only after up to four training attempts. The right half drops one alignment flag in the short gap between training and video while every lane stays locked, and sets it again once video starts; the driver treated that gap as a lost link. It now accepts the link when alignment is the only thing missing, on the iMac's second tile only. Rebuild with `./scripts/imac-patcher --apply 5k` and reboot.
