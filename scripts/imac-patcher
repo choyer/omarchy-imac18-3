@@ -60,7 +60,7 @@ LIMINE_DEFAULT=/etc/default/limine
 TARGET_KREL="$(default_kernel)"; TARGET_KREL="${TARGET_KREL:-$KREL}"
 TARGET_KSERIES="$(cut -d. -f1-2 <<<"$TARGET_KREL")"
 kernel_pending() { [[ "$TARGET_KREL" != "$KREL" ]]; }
-SUPPORTED_5K_SERIES="7.1 7.2"
+SUPPORTED_5K_SERIES="7.1 7.2 7.3"
 # Append options to the default kernel cmdline in $LIMINE_DEFAULT. Omarchy
 # writes `KERNEL_CMDLINE[default]+="..."` (4.5 keeps the rest in
 # /etc/limine-entry-tool.d/), older setups `=`: match both, first line only.
@@ -107,6 +107,10 @@ AUDIO_SRC="${CACHE}/imac18-3-cs8409-linux-audio"
 # When jackdanyell moves and the patch stops applying, re-verify and re-pin here.
 AUDIO_PIN=be90113
 AUDIO_PATCH="${REPO_DIR}/patches/cs8409-headset-capture.patch"
+AUDIO_PATCHES=(
+    "$AUDIO_PATCH"
+    "${REPO_DIR}/patches/cs8409-kernel-7.3-jacktbl.patch"
+)
 AUDIO_DKMS=snd_hda_macbookpro
 AUDIO_DKMS_VER=0.2
 # DKMS sources live here; overridable only so the rival check can be tested.
@@ -246,7 +250,10 @@ mod_audio_preflight() {
 }
 mod_audio_apply() {
     mod_audio_preflight || { warn "preflight failed — nothing was changed."; return 1; }
-    [[ -f "$AUDIO_PATCH" ]] || { warn "audio patch missing: $AUDIO_PATCH"; return 1; }
+    local p
+    for p in "${AUDIO_PATCHES[@]}"; do
+        [[ -f "$p" ]] || { warn "audio patch missing: $p"; return 1; }
+    done
     # A prior install may be registered but broken (source dir vanished, e.g. it
     # lived in /tmp). Clear that first so the installer can re-register cleanly.
     if dkms status 2>/dev/null | grep -q "snd_hda_macbookpro.*broken"; then
@@ -265,14 +272,16 @@ mod_audio_apply() {
     git -C "$AUDIO_SRC" checkout -f --quiet "$AUDIO_PIN" 2>/dev/null \
         || { warn "upstream commit $AUDIO_PIN not found — jackdanyell history changed; re-pin AUDIO_PIN in this script"; return 1; }
     git -C "$AUDIO_SRC" clean -fdq
-    # Apply our patch on top. Fail loudly if it no longer applies rather than
-    # building a half-patched driver — same discipline as the 5K version gate.
-    say "applying $(basename "$AUDIO_PATCH")"
-    if ! patch -d "$AUDIO_SRC" -p1 --dry-run --force < "$AUDIO_PATCH" >/dev/null 2>&1; then
-        warn "the audio patch does not apply to $AUDIO_PIN — it needs re-porting (see patches/)"
-        return 1
-    fi
-    patch -d "$AUDIO_SRC" -p1 --force < "$AUDIO_PATCH" >/dev/null || return 1
+    # Apply our patches on top in order. Fail loudly if any no longer applies
+    # rather than building a half-patched driver — same discipline as the 5K gate.
+    for p in "${AUDIO_PATCHES[@]}"; do
+        say "applying $(basename "$p")"
+        if ! patch -d "$AUDIO_SRC" -p1 --dry-run --force --fuzz=0 < "$p" >/dev/null 2>&1; then
+            warn "audio patch $(basename "$p") does not apply to $AUDIO_PIN — it needs re-porting (see patches/)"
+            return 1
+        fi
+        patch -d "$AUDIO_SRC" -p1 --force --fuzz=0 < "$p" >/dev/null || return 1
+    done
     ( cd "$AUDIO_SRC" && sudo ./install-imac18-3.sh ) || { warn "the DKMS build failed — see the output above (most often missing linux-headers for ${KREL})"; return 1; }
     # Verify DKMS actually registered for this kernel, so we never report success
     # while the stock in-kernel cs8409 (which drives no speakers) is all that's
@@ -326,11 +335,24 @@ mod_color_desc()  { echo "The panel is Display P3 and 10-bit; Hyprland's default
 # (which after a migration lived only in our block) survives. Apply drops it
 # again, since the block carries the scale.
 COLOR_KEPT="-- imac-patcher: the iMac panel's scale, kept when wide-gamut colour was removed"
+# Omarchy 4.6 added default/hypr/monitor-settings.lua (loaded after monitors.lua)
+# and Display panel commands that call hl.monitor({ output = "eDP-1", ... })
+# without cm or bitdepth, which resets the panel back to 8-bit sRGB (Omarchy's
+# own wide-gamut.lua wraps hl.monitor on Apple Silicon only). Wrapping
+# hl.monitor for the iMac panel inside our block preserves P3 + 10-bit across
+# Display panel scale/resolution changes and reloads without affecting external
+# monitors, while keeping the plain hl.monitor rule on line 1 for Omarchy 4.5.
+COLOR_HAS_MONITOR_SETTINGS=/usr/share/omarchy/default/hypr/monitor-settings.lua
 color_block() { sed -n "\|^${COLOR_BEGIN}\$|,\|^${COLOR_END}\$|p" "$MONITORS_LUA"; }
 color_kept_rule() { sed -n "\|^${COLOR_KEPT}\$|{n;p}" "$MONITORS_LUA" | head -1; }
 mod_color_detect() {
     [[ -f "$MONITORS_LUA" ]] || { echo n/a; return; }
-    if color_block | grep -q 'cm = "dp3"'; then echo applied
+    if color_block | grep -q 'cm = "dp3"'; then
+        if [[ -f "$COLOR_HAS_MONITOR_SETTINGS" ]] && ! color_block | grep -q '_imac_color_hl_monitor'; then
+            echo partial
+        else
+            echo applied
+        fi
     # (what older versions wrote into the existing rules: re-apply moves it into the block)
     elif grep -q 'cm = "dp3"' "$MONITORS_LUA"; then echo partial
     else echo not-applied; fi
@@ -352,9 +374,23 @@ print(m["name"] + "\t" + format(m["scale"], "g") if m else "")')
     cp "$MONITORS_LUA" "${MONITORS_LUA}.bak-$(date +%s)"
     mod_color_remove_lua
     # "preferred" follows the panel to 5120x2880 once the 5K module runs.
-    printf '\n%s\n%s\n%s\n' "$COLOR_BEGIN" \
-        "hl.monitor({ output = \"${name}\", mode = \"preferred\", position = \"auto\", scale = ${scale}, cm = \"dp3\", bitdepth = 10 })" \
-        "$COLOR_END" >>"$MONITORS_LUA"
+    cat >>"$MONITORS_LUA" <<EOF
+
+${COLOR_BEGIN}
+hl.monitor({ output = "${name}", mode = "preferred", position = "auto", scale = ${scale}, cm = "dp3", bitdepth = 10 })
+do
+  local base = _G._imac_color_hl_monitor or hl.monitor
+  _G._imac_color_hl_monitor = base
+  hl.monitor = function(rule)
+    if type(rule) == "table" and rule.output == "${name}" then
+      if rule.cm == nil then rule.cm = "dp3" end
+      if rule.bitdepth == nil then rule.bitdepth = 10 end
+    end
+    return base(rule)
+  end
+end
+${COLOR_END}
+EOF
     command -v hyprctl >/dev/null && hyprctl reload >/dev/null 2>&1
     say "applied: $(grep -o 'colorManagementPreset: .*' <(hyprctl monitors all 2>/dev/null) | head -1)"
 }
@@ -372,7 +408,10 @@ mod_color_remove() {
     cp "$MONITORS_LUA" "${MONITORS_LUA}.bak-$(date +%s)"
     mod_color_remove_lua
     [[ -n $rule ]] && printf '\n%s\n%s\n' "$COLOR_KEPT" "$rule" >>"$MONITORS_LUA"
-    command -v hyprctl >/dev/null && hyprctl reload >/dev/null 2>&1
+    if command -v hyprctl >/dev/null; then
+        hyprctl eval 'if _G._imac_color_hl_monitor then hl.monitor = _G._imac_color_hl_monitor; _G._imac_color_hl_monitor = nil end' >/dev/null 2>&1 || true
+        hyprctl reload >/dev/null 2>&1
+    fi
 }
 
 # ═══════════════════════ module: vram ══════════════════════════════════════
@@ -434,15 +473,22 @@ REC_MPV_BEGIN="# >>> imac-patcher: record"
 REC_MPV_END="# <<< imac-patcher: record"
 REC_IDS=(trigger.capture.screenrecord.no-audio trigger.capture.screenrecord.desktop-audio
     trigger.capture.screenrecord.microphone trigger.capture.screenrecord.webcam)
+# Omarchy 4.6 switched the webcam overlay from mpv to ffplay; only manage
+# mpv.conf on releases where omarchy-capture-screenrecording invokes mpv.
+record_uses_mpv() { grep -q '\bmpv\b' /usr/bin/omarchy-capture-screenrecording 2>/dev/null; }
 mod_record_title() { echo "Screen recording at full speed (1080p)"; }
 mod_record_tier()  { echo safe; }
-mod_record_desc()  { echo "The Radeon records 4K at only ~29 fps, so Omarchy's 4K recordings come out sped up and shorter than their audio, and can hang on stop. Makes the Screenrecord menu record at 1920x1080 (full 60 fps, right speed, even with the webcam and audio on), and the webcam overlay run at 30 fps instead of 10."; }
+mod_record_desc()  { echo "The Radeon records 4K at only ~29 fps, so Omarchy's 4K recordings come out sped up and shorter than their audio, and can hang on stop. Makes the Screenrecord menu record at 1920x1080 (full 60 fps, right speed, even with the webcam and audio on)."; }
 mod_record_detect() {
     local menu=0 mpv=0 id
     grep -qF "$REC_BEGIN" "$REC_MENU" 2>/dev/null && menu=1
     grep -qF "$REC_MPV_BEGIN" "$REC_MPV" 2>/dev/null && mpv=1
-    ((menu || mpv)) || { echo not-applied; return; }
-    ((menu && mpv)) || { echo partial; return; }
+    if record_uses_mpv; then
+        ((menu || mpv)) || { echo not-applied; return; }
+        ((menu && mpv)) || { echo partial; return; }
+    else
+        ((menu)) || { ((mpv)) && echo partial || echo not-applied; return; }
+    fi
     # an older patcher wrote a different resolution: re-apply to update it
     grep -qF -- "--resolution=${REC_RES}" "$REC_MENU" || { echo partial; return; }
     # Omarchy renamed a row: the override would no longer reach it.
@@ -479,9 +525,10 @@ i = max(n for n, l in enumerate(lines) if l.strip() == "}")
 lines[i:i] = block
 open(user, "w").write("\n".join(lines))
 PY
-    mkdir -p "$(dirname "$REC_MPV")"
-    [[ -s $REC_MPV ]] && printf '\n' >>"$REC_MPV"
-    cat >>"$REC_MPV" <<EOF
+    if record_uses_mpv; then
+        mkdir -p "$(dirname "$REC_MPV")"
+        [[ -s $REC_MPV ]] && printf '\n' >>"$REC_MPV"
+        cat >>"$REC_MPV" <<EOF
 ${REC_MPV_BEGIN}
 [webcam-mjpeg]
 profile-desc=Webcams: compressed MJPEG (30 fps) instead of raw YUYV (10 fps at 720p)
@@ -489,7 +536,10 @@ profile-cond=string.find(get("path", ""), "^av://v4l2:") ~= nil
 demuxer-lavf-o-append=input_format=mjpeg
 ${REC_MPV_END}
 EOF
-    say "Screenrecord menu rows now record at ${REC_RES}; the webcam overlay runs at 30 fps"
+        say "Screenrecord menu rows now record at ${REC_RES}; the webcam overlay runs at 30 fps"
+    else
+        say "Screenrecord menu rows now record at ${REC_RES}"
+    fi
 }
 mod_record_remove() {
     [[ -f $REC_MENU ]] && sed -i "\|^${REC_BEGIN}|,\|^${REC_END}\$|d" "$REC_MENU"
@@ -931,7 +981,7 @@ amdgpu_patched_for() {   # amdgpu_patched_for <kernelrelease>
 # the set, and the module built before it has to be rebuilt.
 amdgpu_current_for() {   # amdgpu_current_for <kernelrelease>
     amdgpu_patched_for "$1" &&
-        [[ "$(cat "/usr/lib/modules/$1/kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.imac5k-patchset" 2>/dev/null)" == "$("$INSTALLER_5K" --patchset)" ]]
+        [[ "$(cat "/usr/lib/modules/$1/kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.imac5k-patchset" 2>/dev/null)" == "$("$INSTALLER_5K" --patchset --kernel "$1")" ]]
 }
 # The panel offers 5120x2880: both tiles are up and stitched into one output.
 # Not the mode the desktop runs: a smaller one is scaled onto the panel and is
@@ -1082,7 +1132,9 @@ mod_splash_apply() {
     else
         printf '[Daemon]\n%s\nDeviceScale=1\n' "$PLY_MARK" | sudo tee -a "$PLY_CONF" >/dev/null || return 1
     fi
-    sync_boot_files || return 1
+    boot_sync_later after_splash_apply
+}
+after_splash_apply() {
     say "the unlock prompt and splash are at 1x from the next boot"
 }
 mod_splash_remove() {
@@ -1092,7 +1144,9 @@ mod_splash_remove() {
     fi
     fallback_snapshot "removing splash" || return 1
     sudo sed -i "\|^${PLY_MARK}\$|{N;d}" "$PLY_CONF" || return 1
-    sync_boot_files || return 1
+    boot_sync_later after_splash_remove
+}
+after_splash_remove() {
     say "Plymouth picks its own scale again from the next boot"
 }
 
