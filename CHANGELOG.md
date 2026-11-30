@@ -2,6 +2,17 @@
 
 What changed for someone running the patcher, newest first. Small fixes count. The commit history has the detail.
 
+## 2026-11-30
+
+- **Kernel 7.3 support (`linux-omarchy` 7.3.6 and Arch `linux` 7.3.6).** Both the 5K `amdgpu` stack and the CS8409 audio driver now build cleanly on kernel 7.3:
+  - **5K `amdgpu` patch stack ported to 7.3.x.** Kernel 7.3 split `amdgpu_dm.c` into per-subsystem files (`amdgpu_dm_connector.c`, `amdgpu_dm_irq.c`, `amdgpu_dm_cursor.c`, `amdgpu_dm_backlight.c`), renamed `update_flags.bits.full_update` to `update_bits.full_update`, and removed the `tiling_flags` argument from `amdgpu_dm_plane_fill_plane_buffer_attributes()`. All 5K, scaled-mode, and GPU-reset patches now have 7.3.x versions that apply with `--fuzz=0` to both `linux-omarchy 7.3.6` and vanilla `7.3.6`, while keeping 7.1/7.2 intact (`amdgpu-vce3-ring-align-mask.patch` is upstream in 7.3 and dropped from the 7.3 stack).
+  - **CS8409 audio driver fixed for kernel 7.3.** Kernel 7.3 changed `struct hda_codec.jacktbl` from `struct snd_array` to a singly-linked list, breaking the DKMS build. A new `cs8409-kernel-7.3-jacktbl.patch` adapts the Cirrus Apple helpers behind `#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)`, so DKMS builds cleanly on both 7.3 and older LTS kernels. Re-run `./scripts/imac-patcher --apply audio`.
+  - **`linux-omarchy` source reproduction fixed for 7.3 RC packages.** `patch-imac5k-amdgpu.sh` now checks `omarchy-pkgs`'s `origin/rc` branch as well as `origin/HEAD`, matches commits merged shortly after CI built the package, and skips out-of-tree driver patches (`ipu7-*`, `nvidia-*`, `v4l2loopback-*`, `openrazer-*`) the same way `linux-omarchy`'s `PKGBUILD` does.
+- **Omarchy 4.6 compatibility (`color`, `record`, `splash`).**
+  - **Wide-gamut colour survives Omarchy 4.6's Display panel.** Omarchy 4.6 added `monitor-settings.lua`, which re-applies `hl.monitor({ output = "eDP-1", ... })` after `monitors.lua` whenever you change scale or resolution in Display settings — resetting the iMac panel to 8-bit sRGB. `color` now wraps `hl.monitor` idempotently for `eDP-1` alone inside its marked block so Display P3 and 10-bit stick across settings changes while external monitors remain sRGB. Re-run `./scripts/imac-patcher --apply color`.
+  - **Screen recording respects Omarchy 4.6's switch to `ffplay`.** Omarchy 4.6 replaced `mpv` with `ffplay` for the webcam overlay in `omarchy-capture-screenrecording`. `record` now only manages `~/.config/mpv/mpv.conf` on versions that still launch `mpv`.
+  - **`splash` shares the single UKI rebuild.** Applying or removing `splash` together with other boot modules (`5k`, `macos`) now rebuilds the boot image once per run instead of separately.
+
 ## 2026-11-21
 
 - **The disk-unlock prompt and boot logo come out at a sensible size at 5K.** Plymouth picks its scale from the panel's pixel density, and at 5120x2880 (217 dpi) it drew the password prompt and the boot and shutdown splash at 2x, larger than anything on the desktop at its 1.67 scale. The new `splash` module sets `DeviceScale=1` in `/etc/plymouth/plymouthd.conf` and rebuilds the boot image. Omarchy's theme switch leaves the setting alone. `--remove splash` takes back only the line it wrote. Run `./scripts/imac-patcher --apply splash` and reboot.

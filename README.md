@@ -6,8 +6,8 @@
 
 ![hardware](https://img.shields.io/badge/hardware-iMac18,3-111?logo=apple&logoColor=white)
 ![display](https://img.shields.io/badge/display-5120×2880-e91e63)
-![kernel](https://img.shields.io/badge/kernel-7.1–7.2.5-1f6feb?logo=linux&logoColor=white)
-![omarchy](https://img.shields.io/badge/Omarchy-4.0.4_verified-2ea043)
+![kernel](https://img.shields.io/badge/kernel-7.1–7.3-1f6feb?logo=linux&logoColor=white)
+![omarchy](https://img.shields.io/badge/Omarchy-4.0–4.6_RC1-2ea043)
 [![built for Omarchy](https://img.shields.io/badge/built_for-Omarchy-7c3aed?logo=archlinux&logoColor=white)](https://omarchy.org)
 ![reversible](https://img.shields.io/badge/every_change-reversible-2ea043)
 ![license](https://img.shields.io/badge/license-MIT-555)
@@ -26,9 +26,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ahmadtv/omarchy-imac18-3/mai
 
 > For the **2017 27-inch iMac (iMac18,3)**. Built and tested on Omarchy (Arch + Hyprland); the audio and colour pieces are largely distro-agnostic.
 
-> **Verified on Omarchy 4.0.4 with `linux-omarchy` 7.2.5.** 4.0.4 moves you
-> from Arch's `linux` to `linux-omarchy`, Omarchy's own *patched* kernel, and
-> makes it the first Limine entry (the old kernel stays as a fallback). After
+> **Verified on Omarchy 4.0–4.5 (`linux-omarchy` 7.2.x) and updated for Omarchy 4.6 RC1 (`linux-omarchy` 7.3.6).** Omarchy 4.x uses
+> `linux-omarchy`, Omarchy's own *patched* kernel, and
+> makes it the first Limine entry (Arch's kernel can stay as a fallback). After
 > updating, and **before rebooting**, update this repo and run:
 >
 > ```bash
@@ -36,11 +36,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ahmadtv/omarchy-imac18-3/mai
 > ```
 >
 > The 5K module must be built from linux-omarchy's own source (kernel.org
-> 7.2.5 plus the omarchy-pkgs patch set); the patcher does that and refuses to
+> source plus the omarchy-pkgs patch set); the patcher does that and refuses to
 > install if the source headers differ from the kernel's. A module built from
-> plain 7.2.5 still loads — the version string matches — and then hangs the
+> plain kernel.org source still loads — the version string matches — and then hangs the
 > boot on a black screen before the password prompt. The audio driver is DKMS
-> and rebuilds itself. `--status` says whether both are ready for a newly
+> and rebuilds itself (re-run `--apply audio` when moving to 7.3 for the 7.3
+> `jacktbl` compatibility patch). `--status` says whether both are ready for a newly
 > installed kernel.
 >
 > **If a kernel black-screens anyway**, `intel_iommu=off` is worth trying:
@@ -119,13 +120,13 @@ The patcher shows what's applied, what isn't, and lets you pick — **nothing is
 ./scripts/imac-patcher --remove all    # undo every change (and offer to delete the build caches)
 ```
 
-The colour settings live in one marked rule for the iMac panel (`eDP-1`) at the end of `~/.config/hypr/monitors.lua`, written the way Omarchy writes its own monitor rules, so Omarchy's monitor handling at login and wake (4.5) keeps them, and external monitors stay sRGB.
+The colour settings live in one marked block for the iMac panel (`eDP-1`) at the end of `~/.config/hypr/monitors.lua`, written the way Omarchy writes its own monitor rules, so Omarchy's monitor handling at login, wake, and Display panel scale/resolution changes (4.5 and 4.6) keeps them, and external monitors stay sRGB.
 
 **Several kernels installed?** The patcher builds for the kernel the *default* boot entry starts (the first in Limine's `BOOT_ORDER`: `linux-omarchy` on Omarchy 4.x), not the newest version number, so Arch's `linux` or `linux-lts` can stay as plain fallbacks.
 
 **Want a 4K-size desktop on 5K?** Keep the panel at 5120×2880 and use scale 1.333333 in its `monitors.lua` rule: the same workspace at full sharpness. Smaller resolutions (3840×2160, 2560×1440, 1920×1080, …) are listed too and work: the panel stays at its native timing and the picture is scaled up to fill it, keeping its shape (16:10 sizes get thin bars at the sides). They are softer than 5K with a scale, so use them only when an app needs the real resolution.
 
-**The 5K module needs kernel 7.1.x or 7.2.x** and the patcher refuses anything else — a mis-applied GPU patch means a broken display, so a newer kernel must be re-ported by hand first. You supply nothing else: the installer fetches the matching kernel source itself (≈8 GB, ~20–40 min the first build; re-runs are fast).
+**The 5K module supports kernels 7.1.x, 7.2.x, and 7.3.x** and the patcher refuses anything else — a mis-applied GPU patch means a broken display, so a newer kernel series must be re-ported by hand first. You supply nothing else: the installer fetches the matching kernel source itself (≈8 GB, ~20–40 min the first build; re-runs are fast).
 
 ### 🔄 Updating Omarchy — patch before you reboot
 
