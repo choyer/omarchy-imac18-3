@@ -1112,15 +1112,30 @@ after_5k_remove() {
 # (plymouth-set-default-theme) rewrites only the Theme= line, so the setting
 # stays. Ours is the line after the marker; a DeviceScale set by hand counts
 # as applied, and --remove leaves it.
+#
+# Omarchy 4.6 RC2 replaced Plymouth at boot with omarchy-splash (Sway +
+# Quickshell in initramfs) and pairs shutdown Plymouth with ShutdownCover.qml,
+# which hardcodes Plymouth's auto-scale math (2x at 5K) for a seamless fade.
+# Setting DeviceScale=1 there does nothing at boot and breaks the shutdown
+# handoff, so stay n/a when omarchy-splash is active (unless our marker is
+# still present from an earlier release, so --remove can clean it up).
 PLY_CONF=/etc/plymouth/plymouthd.conf
 PLY_MARK="# imac-patcher: splash at 1x (the line below)"
 PLY_SCALE_RE='^DeviceScale[[:blank:]]*=[[:blank:]]*1[[:blank:]]*$'
 mod_splash_title() { echo "Unlock screen and splash at 1x"; }
 mod_splash_tier()  { echo boot; }
-mod_splash_desc()  { echo "At 5K, Plymouth draws the disk-unlock prompt and the boot/shutdown logo at 2x, oversized next to the desktop. Sets DeviceScale=1 in plymouthd.conf and rebuilds the boot image."; }
+mod_splash_desc()  { echo "At 5K on Plymouth-boot releases, Plymouth draws the disk-unlock prompt and the boot/shutdown logo at 2x, oversized next to the desktop. Sets DeviceScale=1 in plymouthd.conf and rebuilds the boot image (n/a on Omarchy 4.6 RC2+, which uses omarchy-splash)."; }
 splash_ours() { grep -qxF "$PLY_MARK" "$PLY_CONF" 2>/dev/null; }
+splash_uses_omarchy_splash() {
+    [[ -f /etc/initcpio/install/omarchy-splash ]] &&
+        command -v sway >/dev/null && command -v seatd-launch >/dev/null && command -v quickshell >/dev/null
+}
 mod_splash_detect() {
     [[ -f $PLY_CONF ]] || { echo n/a; return; }
+    if splash_uses_omarchy_splash; then
+        splash_ours && { echo applied; return; }
+        echo n/a; return
+    fi
     if grep -q "$PLY_SCALE_RE" "$PLY_CONF"; then echo applied; else echo not-applied; fi
 }
 mod_splash_apply() {
@@ -1140,6 +1155,11 @@ after_splash_apply() {
 mod_splash_remove() {
     if ! splash_ours; then
         warn "DeviceScale=1 in $PLY_CONF was not set by the patcher: left as it is"
+        return 0
+    fi
+    if splash_uses_omarchy_splash; then
+        sudo sed -i "\|^${PLY_MARK}\$|{N;d}" "$PLY_CONF" || return 1
+        say "removed stale DeviceScale=1 from $PLY_CONF (omarchy-splash does not use Plymouth at boot)"
         return 0
     fi
     fallback_snapshot "removing splash" || return 1

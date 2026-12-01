@@ -2,6 +2,10 @@
 
 What changed for someone running the patcher, newest first. Small fixes count. The commit history has the detail.
 
+## 2026-12-01
+
+- **Omarchy 4.6 RC2 boot splash (`omarchy-splash`).** Omarchy 4.6 RC2 replaced Plymouth at boot with `omarchy-splash` (Sway + Quickshell in initramfs) and pairs shutdown Plymouth with `ShutdownCover.qml`, which matches Plymouth's auto-scale math (`2x` at 5K) for a seamless shutdown fade. The `splash` module (`DeviceScale=1`) now reports `n/a` when `omarchy-splash` is active (while still letting `--remove splash` clean up a leftover `imac-patcher` marker if present) so it does not break the shutdown handoff.
+
 ## 2026-11-30
 
 - **Kernel 7.3 support (`linux-omarchy` 7.3.6 and Arch `linux` 7.3.6).** Both the 5K `amdgpu` stack and the CS8409 audio driver now build cleanly on kernel 7.3:

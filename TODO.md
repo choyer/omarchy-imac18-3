@@ -110,20 +110,6 @@ walk `/sys/power/pm_test` (`freezer` → `devices` → `platform` → …) over 
 amdgpu, thunderbolt, brcmfmac, applesmc, sdhci-pci, and i915 now that macOS mode
 binds it.
 
-## Boot splash: the logo flashes in the top-left after unlock (cosmetic)
-
-On some boots Plymouth also draws to the kernel's fbdev console at 1x, using the
-2x screen's coordinates, and that buffer is shown for ~1.8 s between the splash
-quitting and Hyprland's first frame. The cause is a race: mkinitcpio's `udev`
-hook wipes the udev database before switch-root, and Plymouth only skips fbdev
-when it finds an initialised sibling DRM card. Candidate fix: `DeviceScale=2` in
-`/etc/plymouth/plymouthd.conf` (the visible splash is already 2x). The real bug
-is Plymouth's sibling check.
-
-The `splash` module now sets `DeviceScale=1`, so both renderers draw at 1x with
-the same coordinates: recheck whether the flash still shows, and drop this entry
-if it doesn't.
-
 ## Parked: speaker EQ
 
 Removed on 2026-09-10 — it had come up empty after a cold boot, and the
