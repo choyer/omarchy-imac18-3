@@ -12,16 +12,20 @@ real screen recording with the webcam on, the case that turned the screen pink
 on 2026-09-11. `scripts/vce-stress` and `scripts/vce-reset-test` re-check both
 before the carried patches are dropped.
 
-## 5K on kernel 7.3
+## 5K upstreaming & slim core (7.3+)
 
-The 5K module is verified on 7.1.x/7.2.x only. When Arch moves to 7.3, port it
-from taprobane99's slim 7.3-rc1 patch (drm/amd#4455, about 290 lines: wake and
-tiles only) plus the three pieces it leaves out: the deterministic genlock, the
-reboot/shutdown handoff, and the latch-write-is-not-a-hotplug fix. Keep the
-second-tile wake timing at 300 ms / 30 ms unless it is measured on the 18,3
-(his 100 ms / 3 ms saves at most ~27 ms per boot). `amdgpu-vce3-ring-align-mask.patch` is skipped automatically on any kernel that
-already carries the fix (7.2.15 does, via stable); drop the file once no supported
-kernel needs it.
+The 5K module is now ported to 7.3.x (compiled cleanly against `linux-omarchy`
+7.3.6-1 and vanilla 7.3.6 with `--fuzz=0`, using our existing lean core +
+stitch + scaled-modes + reset stack; `amdgpu-vce3-ring-align-mask.patch` is
+omitted on 7.3 since it is upstream).
+
+Next cleanup when upstream (`drm/amd#4455`) settles: consider rebasing the 7.3+
+core onto taprobane99's slim mainline patch (~290 lines: wake and tiles only)
+plus the three pieces it leaves out (deterministic genlock, reboot/shutdown
+handoff, and the latch-write-is-not-a-hotplug fix). Keep the second-tile wake
+timing at 300 ms / 30 ms unless it is measured on the 18,3 (his 100 ms / 3 ms
+saves at most ~27 ms per boot). Drop `amdgpu-vce3-ring-align-mask.patch` once
+no supported kernel needs it.
 
 Tested 2026-10-01 on this iMac (his 2026-09-24 version, ported to 7.2.5: the
 connector hunks go into `amdgpu_dm.c`, and `hpd_rx_irq_work_suspend()` keeps its
@@ -29,8 +33,8 @@ connector hunks go into `amdgpu_dm.c`, and `hpd_rx_irq_work_suspend()` keeps its
 aquamarine 0.15 sees the group ("Tile group 1 ... 5120x2880"), but Hyprland 0.56.2
 still makes two side-by-side monitors. So his patch can replace our lean core,
 and the stitch layer stays until Hyprland can combine a tile group into one
-output. Once it can, the stitch layer and `imac5k-stitch-hide-slave.patch` can go
-too, which is most of the 5K module.
+output. Once it can, the stitch layer and `imac5k-stitch-hide-slave*.patch` can
+go too, which is most of the 5K module.
 
 ## SD card reader
 
@@ -105,16 +109,6 @@ walk `/sys/power/pm_test` (`freezer` → `devices` → `platform` → …) over 
 `devices` decides it, and the log names the device that never returns. Suspects:
 amdgpu, thunderbolt, brcmfmac, applesmc, sdhci-pci, and i915 now that macOS mode
 binds it.
-
-## Boot splash: the logo flashes in the top-left after unlock (cosmetic)
-
-On some boots Plymouth also draws to the kernel's fbdev console at 1x, using the
-2x screen's coordinates, and that buffer is shown for ~1.8 s between the splash
-quitting and Hyprland's first frame. The cause is a race: mkinitcpio's `udev`
-hook wipes the udev database before switch-root, and Plymouth only skips fbdev
-when it finds an initialised sibling DRM card. Candidate fix: `DeviceScale=2` in
-`/etc/plymouth/plymouthd.conf` (the visible splash is already 2x). The real bug
-is Plymouth's sibling check.
 
 ## Parked: speaker EQ
 

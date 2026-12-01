@@ -46,9 +46,10 @@ install.
 
 ## The patch files
 
-The installer applies these in order to pristine kernel source:
+The installer selects the series-matching stack (`7.1`/`7.2` vs `7.3`) and
+applies it in order to pristine kernel source with `--fuzz=0`:
 
-- **`imac5k-lean-core-7.2.x.patch`** — the mainline candidate: the panel-ID
+- **`imac5k-lean-core-7.2.x.patch`** / **`imac5k-lean-core-7.3.x.patch`** — the mainline candidate: the panel-ID
   quirk, tile-peer wiring, `0x4F1` latch pulse, slave AUX pre-detect,
   source-table revision, stream-enable latch, root EDID re-read, deterministic
   genlock, the reboot handoff, and a fix so the driver's own latch write is not
@@ -60,27 +61,27 @@ The installer applies these in order to pristine kernel source:
   alignment between the training pattern and video while every lane stays
   locked; it sets alignment again once video runs. Before it, about one boot
   in five logged the failure and every wake paid for extra retrains.
-- **`imac5k-stitch-layer-7.x.patch`** — erik2's single-display stitch
+- **`imac5k-stitch-layer-7.x.patch`** / **`imac5k-stitch-layer-7.3.x.patch`** — erik2's single-display stitch
   (`amdgpu.tiled_stitch`) on top of the core, plus its two boot fixes: an early
   modeset so the disk-password prompt is full width, and a settle-and-resync
   after tiled commits. Needed only for compositors without tile support, i.e.
   Hyprland. Upstream will not take this layer.
-- **`imac5k-stitch-hide-slave.patch`** — with the stitch on, the slave tile's
+- **`imac5k-stitch-hide-slave.patch`** / **`imac5k-stitch-hide-slave-7.3.x.patch`** — with the stitch on, the slave tile's
   connector reports disconnected, so compositors and settings panels see one
   display instead of offering the tile as a second output.
-- **`imac5k-stitch-peer-attach.patch`** — when a client turns the crtc on
+- **`imac5k-stitch-peer-attach.patch`** / **`imac5k-stitch-peer-attach-7.3.x.patch`** — when a client turns the crtc on
   with a new framebuffer in one commit (Plymouth's shutdown splash after the
   compositor exits), the right tile gets its plane and buffer address too.
   Before it, the right half stayed black and the splash logo was cut at the
   seam.
 
-Then three fixes that aren't about 5K, carried in the same module build:
+Then the fixes that aren't about 5K, carried in the same module build:
 
-- **`amdgpu-vce3-ring-align-mask.patch`** — backport of upstream `2ee9836545e6`
+- **`amdgpu-vce3-ring-align-mask.patch`** *(7.1/7.2 only)* — backport of upstream `2ee9836545e6`
   (drm/amd#5595): since 7.1.6 the VCE 3 encoder can hang the GPU during screen
-  recording or H.264 export. In 7.3; drop it once Arch's kernel has
-  `align_mask = 0x1f` in `vce_v3_0_ring_vm_funcs`.
-- **`amdgpu-hpd-skip-during-reset.patch`** and
+  recording or H.264 export. Already upstream in 7.3 (and skipped automatically
+  on 7.2.15+ stable kernels that backported it).
+- **`amdgpu-hpd-skip-during-reset.patch`** / **`amdgpu-hpd-skip-during-reset-7.3.x.patch`** and
   **`amdgpu-vce-suspend-in-reset.patch`** — make a GPU reset actually recover:
   the hotplug worker no longer deadlocks against `dm_suspend()`, and VCE
   suspend no longer aborts the reset. Reported with the patches as
@@ -88,7 +89,7 @@ Then three fixes that aren't about 5K, carried in the same module build:
 
 Last, because it is cut against everything above:
 
-- **`imac5k-stitch-scaled-modes.patch`** — modes smaller than 5120x2880 on
+- **`imac5k-stitch-scaled-modes.patch`** / **`imac5k-stitch-scaled-modes-7.3.x.patch`** — modes smaller than 5120x2880 on
   the stitched panel (3840x2160 … 1280x720 are listed beside it). The panel
   keeps its native tile timing, also on a wake from DPMS off; the picture is
   placed by the connector's scaling property (aspect-fit by default), cut at
@@ -97,21 +98,30 @@ Last, because it is cut against everything above:
   squashed on the left tile with the right tile black, and a wake at one was
   rejected.
 
+7.3 split `amdgpu_dm.c` into per-subsystem files (`amdgpu_dm_connector.c`,
+`amdgpu_dm_irq.c`, `amdgpu_dm_cursor.c`, `amdgpu_dm_backlight.c`), renamed
+`update_flags.bits.full_update` to `update_bits.full_update`, and removed the
+`tiling_flags` argument from `amdgpu_dm_plane_fill_plane_buffer_attributes()`,
+which is why 7.3 carries its own patch files while sharing
+`imac5k-slave-link-align.patch` and `amdgpu-vce-suspend-in-reset.patch`.
+
 ```bash
-patch -p1 < patches/imac5k-lean-core-7.2.x.patch
+# On 7.3.x:
+patch -p1 < patches/imac5k-lean-core-7.3.x.patch
 patch -p1 < patches/imac5k-slave-link-align.patch
-patch -p1 < patches/imac5k-stitch-layer-7.x.patch
-patch -p1 < patches/imac5k-stitch-hide-slave.patch
-patch -p1 < patches/imac5k-stitch-peer-attach.patch
-patch -p1 < patches/amdgpu-hpd-skip-during-reset.patch
+patch -p1 < patches/imac5k-stitch-layer-7.3.x.patch
+patch -p1 < patches/imac5k-stitch-hide-slave-7.3.x.patch
+patch -p1 < patches/imac5k-stitch-peer-attach-7.3.x.patch
+patch -p1 < patches/amdgpu-hpd-skip-during-reset-7.3.x.patch
 patch -p1 < patches/amdgpu-vce-suspend-in-reset.patch
-patch -p1 < patches/amdgpu-vce3-ring-align-mask.patch
-patch -p1 < patches/imac5k-stitch-scaled-modes.patch
+patch -p1 < patches/imac5k-stitch-scaled-modes-7.3.x.patch
 ```
 
-Audio is separate: **`cs8409-headset-capture.patch`** goes on top of the
-jackdanyell CS8409 driver (automatic mic switching, Apple EarPods buttons); the
-patcher's `audio` module applies it and DKMS-builds the result.
+Audio is separate: **`cs8409-headset-capture.patch`** (automatic mic switching,
+Apple EarPods buttons) and **`cs8409-kernel-7.3-jacktbl.patch`** (adapts
+`codec->jacktbl` to kernel 7.3's linked list while staying compatible with
+older kernels via `LINUX_VERSION_CODE`) go on top of the jackdanyell CS8409
+driver; the patcher's `audio` module applies both and DKMS-builds the result.
 
 ## Trying a build without risking the working one
 
@@ -132,11 +142,11 @@ running kernel.
 
 ## The rules
 
-- **Version gate.** The patch is verified against kernel **7.1.x and 7.2.x
-  source** (the same diff applies to both). The script refuses any other series,
-  because the amdgpu display code changes between versions and a mis-applied
-  patch means a broken GPU module. Moving to 7.3+ needs a human re-port first —
-  re-running the script is not enough.
+- **Version gate.** The patches are verified against kernel **7.1.x, 7.2.x, and
+  7.3.x source** (7.1 and 7.2 share one diff set; 7.3 has its own). The script
+  refuses any other series, because the amdgpu display code changes between
+  versions and a mis-applied patch means a broken GPU module. Moving to 7.4+
+  needs a human re-port first — re-running the script is not enough.
 
 - **Try a new build safely.** A new amdgpu build never has to replace the working
   one to be tested: boot it from its own `imac-alt-entry`, or keep a spare

@@ -16,8 +16,8 @@
 #   Restore the stock module any time with:  sudo ./patch-imac5k-amdgpu.sh --restore
 #
 # ── HONEST LIMITS — READ THESE ─────────────────────────────────────────────
-# * The patch is version-specific. It is verified for kernels 7.1.x-7.2.x. On a kernel
-#   whose amdgpu source differs enough (e.g. a future 7.3+), the patch will
+# * The patch is version-specific. It is verified for kernels 7.1.x-7.3.x. On a kernel
+#   whose amdgpu source differs enough (e.g. a future 7.4+), the patch will
 #   FAIL TO APPLY and this script aborts cleanly without touching anything.
 #   That case needs a human to re-port the patch — it is not a "just re-run" fix.
 # * This replaces a core GPU module on your real system. If the built module
@@ -28,35 +28,64 @@
 # ───────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-PATCH_KVER_SUPPORTED="7.1 7.2"   # kernel series this patch is verified to apply to
+PATCH_KVER_SUPPORTED="7.1 7.2 7.3"   # kernel series this patch is verified to apply to
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The stack: the lean core (the upstream candidate) and its right-tile link
 # training fix, then the stitch layer that presents both tiles as one output,
 # then its one-display and right-tile plane fixes, the reset/VCE fixes, and
 # last the stitch's scaled modes (it is cut against all of the above). Each
-# must apply cleanly to pristine source, in this order, or nothing is
-# installed.
-PATCH_FILE="${SCRIPT_DIR}/../patches/imac5k-lean-core-7.2.x.patch"
-EXTRA_PATCHES=("${SCRIPT_DIR}/../patches/imac5k-slave-link-align.patch"
-	"${SCRIPT_DIR}/../patches/imac5k-stitch-layer-7.x.patch"
-	"${SCRIPT_DIR}/../patches/imac5k-stitch-hide-slave.patch"
-	"${SCRIPT_DIR}/../patches/imac5k-stitch-peer-attach.patch"
-	"${SCRIPT_DIR}/../patches/amdgpu-hpd-skip-during-reset.patch"
-	"${SCRIPT_DIR}/../patches/amdgpu-vce-suspend-in-reset.patch"
-	"${SCRIPT_DIR}/../patches/amdgpu-vce3-ring-align-mask.patch"
-	"${SCRIPT_DIR}/../patches/imac5k-stitch-scaled-modes.patch")
+# must apply cleanly to pristine source, in this order, or nothing is installed.
+# Kernel 7.3 split amdgpu_dm.c into amdgpu_dm_connector.c / amdgpu_dm_irq.c, so
+# the patch set is picked by kernel series.
+PATCH_FILE=""
+EXTRA_PATCHES=()
+select_patches() {   # select_patches <series>
+	case "$1" in
+	7.1|7.2)
+		PATCH_FILE="${SCRIPT_DIR}/../patches/imac5k-lean-core-7.2.x.patch"
+		EXTRA_PATCHES=(
+			"${SCRIPT_DIR}/../patches/imac5k-slave-link-align.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-layer-7.x.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-hide-slave.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-peer-attach.patch"
+			"${SCRIPT_DIR}/../patches/amdgpu-hpd-skip-during-reset.patch"
+			"${SCRIPT_DIR}/../patches/amdgpu-vce-suspend-in-reset.patch"
+			"${SCRIPT_DIR}/../patches/amdgpu-vce3-ring-align-mask.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-scaled-modes.patch"
+		)
+		;;
+	7.3)
+		PATCH_FILE="${SCRIPT_DIR}/../patches/imac5k-lean-core-7.3.x.patch"
+		EXTRA_PATCHES=(
+			"${SCRIPT_DIR}/../patches/imac5k-slave-link-align.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-layer-7.3.x.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-hide-slave-7.3.x.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-peer-attach-7.3.x.patch"
+			"${SCRIPT_DIR}/../patches/amdgpu-hpd-skip-during-reset-7.3.x.patch"
+			"${SCRIPT_DIR}/../patches/amdgpu-vce-suspend-in-reset.patch"
+			"${SCRIPT_DIR}/../patches/imac5k-stitch-scaled-modes-7.3.x.patch"
+		)
+		;;
+	*)
+		PATCH_FILE=""
+		EXTRA_PATCHES=()
+		return 1
+		;;
+	esac
+}
 # The patch set as a list of name.hash lines. Written next to the installed
 # module, so the patcher can tell a module built from an older patch set (one
 # that a fix has since changed) from a current one, and rebuild it.
 patchset_id() {
 	local f
+	[[ -n $PATCH_FILE ]] || return 1
 	for f in "$PATCH_FILE" "${EXTRA_PATCHES[@]}"; do
 		printf '%s.%s\n' "$(basename "$f")" "$(sha256sum "$f" | cut -c1-16)"
 	done
 }
 PATCHSET_FILE=amdgpu.imac5k-patchset   # beside amdgpu.ko*; not matched by amdgpu.ko*
 WORK="${IMAC5K_WORK:-$(getent passwd "${SUDO_USER:-$USER}" | cut -d: -f6)/.cache/kernel-5k-build}"
-RUNNING_KREL="$(uname -r)"                # e.g. 7.2.2-arch1-1
+RUNNING_KREL="$(uname -r)"                # e.g. 7.3.6-1-omarchy
 
 say()  { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -64,10 +93,10 @@ die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 usage() {
 	cat <<EOF
 usage: sudo $0 [--kernel <release>|latest] [--build-only] [--restore] [--no-initramfs]
-       $0 --patchset
+       $0 --patchset [--kernel <release>|latest]
 
   --kernel <release>  build for an installed kernel other than the running one,
-                      e.g. --kernel 7.2.3-arch1-3.  "latest" picks the newest
+                      e.g. --kernel 7.3.6-1-omarchy.  "latest" picks the newest
                       installed kernel.  Use this right after a distro kernel
                       upgrade, BEFORE rebooting: the new kernel's modules are
                       already on disk while you are still running the old one,
@@ -87,13 +116,14 @@ ARGS_GIVEN="$*"
 BUILD_ONLY=0
 RESTORE=0
 NO_INITRAMFS=0
+SHOW_PATCHSET=0
 TARGET_KREL="${IMAC5K_KREL:-}"
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--build-only) BUILD_ONLY=1 ;;
 	--restore)    RESTORE=1 ;;
 	--no-initramfs) NO_INITRAMFS=1 ;;
-	--patchset)   patchset_id; exit 0 ;;
+	--patchset)   SHOW_PATCHSET=1 ;;
 	--kernel)     TARGET_KREL="${2:-}"; shift
 	              [[ -n "$TARGET_KREL" ]] || die "--kernel needs a kernel release, e.g. --kernel ${RUNNING_KREL}" ;;
 	--kernel=*)   TARGET_KREL="${1#*=}" ;;
@@ -102,14 +132,18 @@ while [[ $# -gt 0 ]]; do
 	esac
 	shift
 done
-[[ $EUID -eq 0 || $BUILD_ONLY -eq 1 ]] || die "run with sudo: sudo $0 ${ARGS_GIVEN}"
+[[ $EUID -eq 0 || $BUILD_ONLY -eq 1 || $SHOW_PATCHSET -eq 1 ]] || die "run with sudo: sudo $0 ${ARGS_GIVEN}"
 
 # ── which kernel are we building for ───────────────────────────────────────
 installed_kernels() { local d; for d in /usr/lib/modules/*/kernel; do d="${d%/kernel}"; basename "$d"; done | sort -V; }
 [[ "$TARGET_KREL" == latest ]] && TARGET_KREL="$(installed_kernels | tail -1)"
 KREL="${TARGET_KREL:-$RUNNING_KREL}"
-KVER="${KREL%%-*}"                        # e.g. 7.2.2
-KSERIES="${KVER%.*}"                      # e.g. 7.2
+KVER="${KREL%%-*}"                        # e.g. 7.3.6
+KSERIES="${KVER%.*}"                      # e.g. 7.3
+if [[ $SHOW_PATCHSET -eq 1 ]]; then
+	select_patches "$KSERIES" && patchset_id
+	exit $?
+fi
 MODDIR="/usr/lib/modules/${KREL}/kernel/drivers/gpu/drm/amd/amdgpu"
 BUILDLINK="/usr/lib/modules/${KREL}/build"
 [[ -d "/usr/lib/modules/${KREL}/kernel" ]] \
@@ -142,14 +176,13 @@ if [[ $RESTORE -eq 1 ]]; then
 fi
 
 # ── sanity / version gate ──────────────────────────────────────────────────
-[[ -f "$PATCH_FILE" ]] || die "patch not found: $PATCH_FILE"
 if [[ "$KREL" == "$RUNNING_KREL" ]]; then
 	say "target kernel: ${KREL} (running)  — source ${KVER}, series ${KSERIES}"
 else
 	say "target kernel: ${KREL} (NOT running; you are on ${RUNNING_KREL})  — source ${KVER}, series ${KSERIES}"
 	say "pre-building: the module is installed for ${KREL} and takes effect when you boot it"
 fi
-if [[ " ${PATCH_KVER_SUPPORTED} " != *" ${KSERIES} "* ]]; then
+if [[ " ${PATCH_KVER_SUPPORTED} " != *" ${KSERIES} "* ]] || ! select_patches "$KSERIES"; then
 	cat >&2 <<EOF
 $(printf '\033[1;31mABORT:\033[0m') this patch is verified for kernel series ${PATCH_KVER_SUPPORTED} but the target kernel is ${KVER}.
 It will not apply to a different amdgpu source and would produce a broken module.
@@ -158,6 +191,7 @@ Nothing was changed.
 EOF
 	exit 1
 fi
+[[ -f "$PATCH_FILE" ]] || die "patch not found: $PATCH_FILE"
 
 command -v gcc >/dev/null || die "install build tools first:  pacman -S --needed base-devel bc cpio pahole"
 [[ -e "$BUILDLINK/Module.symvers" ]] || die "install kernel headers first:  pacman -S ${PKGBASE}-headers  (needed so the module matches this kernel)"
@@ -188,8 +222,8 @@ BASE_ID=""
 BASE_PATCHES=()
 prepare_base_patches() {
 	[[ $PKGBASE == linux-omarchy ]] || return 0
-	local rel="${KREL#"$KVER"-}"; rel="${rel%%-*}"          # 7.2.5-3-omarchy -> 3
-	local repo="$WORK/omarchy-pkgs" pb=pkgbuilds/linux-omarchy/PKGBUILD c="" x ver pr dir name built
+	local rel="${KREL#"$KVER"-}"; rel="${rel%%-*}"          # 7.3.6-1-omarchy -> 1
+	local repo="$WORK/omarchy-pkgs" pb=pkgbuilds/linux-omarchy/PKGBUILD c="" c_after="" ref x ct ver pr dir name built
 	# run git as the invoking user: the checkout lives in their cache, and a
 	# root-owned blobless clone cannot fetch blobs later for a normal user
 	local run=(); [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]] && run=(sudo -u "$SUDO_USER")
@@ -202,20 +236,34 @@ prepare_base_patches() {
 			|| die "could not clone ${OMARCHY_PKGS_REPO}"
 	fi
 	# Several commits can carry the same pkgver/pkgrel: patches land first and
-	# the release number is bumped later. The installed package was built from
-	# the newest such commit that is not newer than its own build date.
+	# the release number is bumped later. Prefer the newest matching commit not
+	# newer than the package's build date; if CI built the package from a PR
+	# before squash-merging it, its merge commit is slightly newer than the
+	# build date, so fall back to the earliest matching commit after it. Check
+	# origin/rc too for release-candidate kernels not yet on origin/HEAD.
 	built="$(LC_ALL=C pacman -Qi "$PKGBASE" 2>/dev/null | sed -n 's/^Build Date *: //p')"
 	built="$(date -d "$built" +%s 2>/dev/null || echo 0)"
 	(( built > 0 )) || die "cannot read ${PKGBASE}'s build date from pacman -- cannot pick its source revision"
-	while read -r x ct; do
-		(( ct <= built )) || continue
-		ver="$("${git[@]}" show "$x:$pb" | sed -n 's/^pkgver=//p')"
-		pr="$("${git[@]}" show "$x:$pb" | sed -n 's/^pkgrel=//p')"
-		if [[ $ver == "$KVER" && $pr == "$rel" ]]; then c="$x"; break; fi
-	done < <("${git[@]}" log --format='%H %ct' origin/HEAD -- "$pb")
+	for ref in origin/HEAD origin/rc; do
+		"${git[@]}" rev-parse --verify --quiet "$ref" >/dev/null || continue
+		c_after=""
+		while read -r x ct; do
+			[[ -n $c_after ]] && (( ct < built - 604800 )) && break
+			ver="$("${git[@]}" show "$x:$pb" | sed -n 's/^pkgver=//p')"
+			pr="$("${git[@]}" show "$x:$pb" | sed -n 's/^pkgrel=//p')"
+			if [[ $ver == "$KVER" && $pr == "$rel" ]]; then
+				if (( ct <= built )); then c="$x"; break; else c_after="$x"; fi
+			fi
+		done < <("${git[@]}" log --format='%H %ct' "$ref" -- "$pb")
+		[[ -n $c ]] && break
+		if [[ -n $c_after ]]; then c="$c_after"; break; fi
+	done
 	[[ -n $c ]] || die "linux-omarchy ${KVER}-${rel} (built $(date -d "@$built" '+%F %T')) is not in ${OMARCHY_PKGS_REPO} -- cannot reproduce ${KREL}'s source. Nothing installed."
 	dir="$WORK/omarchy-patches-${c:0:12}"; mkdir -p "$dir"
 	while read -r name; do
+		# Skip out-of-tree driver patches (PKGBUILD prepare() applies these to
+		# their own trees, not to the kernel source).
+		[[ ${name%.zst} == ipu7-*.patch || ${name%.zst} == nvidia-*.patch || ${name%.zst} == v4l2loopback-*.patch || ${name%.zst} == openrazer-*.patch ]] && continue
 		if [[ ! -s $dir/${name%.zst} ]]; then
 			if [[ $name == *.zst ]]; then
 				"${git[@]}" show "$c:pkgbuilds/linux-omarchy/$name" | zstd -dcq > "$dir/${name%.zst}"
