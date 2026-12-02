@@ -2,6 +2,10 @@
 
 What changed for someone running the patcher, newest first. Small fixes count. The commit history has the detail.
 
+## 2026-12-02
+
+- **Omarchy 4.6 RC3 (`linux-omarchy` 7.3.6-10) source reproduction.** `linux-omarchy` 7.3.6-10 began bundling prebuilt NVIDIA 580xx modules whose patches carry an `nvidia580-` prefix (skipped for the kernel tree in `PKGBUILD`'s `prepare()`). `patch-imac5k-amdgpu.sh` now skips `nvidia*-*.patch` (and other versioned out-of-tree driver prefixes such as `ipu*-*.patch`) so the 5K `amdgpu` module builds cleanly against `7.3.6-10-omarchy`.
+
 ## 2026-12-01
 
 - **Omarchy 4.6 RC2 boot splash (`omarchy-splash`).** Omarchy 4.6 RC2 replaced Plymouth at boot with `omarchy-splash` (Sway + Quickshell in initramfs) and pairs shutdown Plymouth with `ShutdownCover.qml`, which matches Plymouth's auto-scale math (`2x` at 5K) for a seamless shutdown fade. The `splash` module (`DeviceScale=1`) now reports `n/a` when `omarchy-splash` is active (while still letting `--remove splash` clean up a leftover `imac-patcher` marker if present) so it does not break the shutdown handoff.
