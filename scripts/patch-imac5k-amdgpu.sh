@@ -263,7 +263,7 @@ prepare_base_patches() {
 	while read -r name; do
 		# Skip out-of-tree driver patches (PKGBUILD prepare() applies these to
 		# their own trees, not to the kernel source).
-		[[ ${name%.zst} == ipu*-*.patch || ${name%.zst} == nvidia*-*.patch || ${name%.zst} == v4l2loopback*-*.patch || ${name%.zst} == openrazer*-*.patch ]] && continue
+		[[ ${name%.zst} == ipu*-*.patch || ${name%.zst} == nvidia*-*.patch || ${name%.zst} == v4l2loopback*-*.patch || ${name%.zst} == openrazer*-*.patch || ${name%.zst} == xpadneo*-*.patch ]] && continue
 		if [[ ! -s $dir/${name%.zst} ]]; then
 			if [[ $name == *.zst ]]; then
 				"${git[@]}" show "$c:pkgbuilds/linux-omarchy/$name" | zstd -dcq > "$dir/${name%.zst}"

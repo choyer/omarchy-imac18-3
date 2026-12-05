@@ -2,6 +2,10 @@
 
 What changed for someone running the patcher, newest first. Small fixes count. The commit history has the detail.
 
+## 2026-12-05
+
+- **Omarchy 4.6.0 (`linux-omarchy` 7.3.6-11) source reproduction.** `linux-omarchy` 7.3.6-11 added out-of-tree `xpadneo` driver patches (`xpadneo*-*.patch`, skipped for the kernel tree in `PKGBUILD`'s `prepare()`). `patch-imac5k-amdgpu.sh` now skips `xpadneo*-*.patch` as well; verified on Omarchy 4.6.0 (`7.3.6-11-omarchy`).
+
 ## 2026-12-02
 
 - **Omarchy 4.6 RC3 (`linux-omarchy` 7.3.6-10) source reproduction.** `linux-omarchy` 7.3.6-10 began bundling prebuilt NVIDIA 580xx modules whose patches carry an `nvidia580-` prefix (skipped for the kernel tree in `PKGBUILD`'s `prepare()`). `patch-imac5k-amdgpu.sh` now skips `nvidia*-*.patch` (and other versioned out-of-tree driver prefixes such as `ipu*-*.patch`) so the 5K `amdgpu` module builds cleanly against `7.3.6-10-omarchy`.
