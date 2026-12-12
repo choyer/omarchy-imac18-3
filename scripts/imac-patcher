@@ -13,10 +13,11 @@
 #   boot   touches boot config or GPU driver    (flagged, prints recovery first)
 #
 # Usage:
-#   imac-patcher                 interactive
-#   imac-patcher --status        print status of every module
-#   imac-patcher --apply  <id..> apply named modules ("safe": all safe ones, "all": every one)
-#   imac-patcher --remove <id..> remove named modules ("all": every change, and the build caches)
+#   imac-patcher                          interactive
+#   imac-patcher --status                 print status of every module
+#   imac-patcher --refresh [--yes]        re-apply only modules that drifted to partial
+#   imac-patcher --apply  <id..|partial|safe|all> [--yes]
+#   imac-patcher --remove <id..|safe|all> remove named modules ("all": every change, and the build caches)
 #
 set -uo pipefail
 
@@ -87,10 +88,22 @@ MODULES=(audio color vram record autobright suspend gpureset boot 5k splash maco
 # since omacom/omarchy#6652, in the same /etc/modprobe.d/brcmfmac.conf.
 
 HAVE_GUM=0; command -v gum >/dev/null && HAVE_GUM=1
+ASSUME_YES=0
+[[ ${IMAC_PATCHER_YES:-0} == 1 || ${OMARCHY_UPDATE_UNATTENDED:-0} == 1 ]] && ASSUME_YES=1
 say()  { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;31m!!\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; }
 hdr()  { if ((HAVE_GUM)); then gum style --border rounded --padding "0 2" --bold "$*"; else printf '\n== %s ==\n' "$*"; fi; }
-confirm(){ if ((HAVE_GUM)); then gum confirm "$1"; else read -rp "$1 [y/N] " a; [[ $a == [yY]* ]]; fi; }
+confirm_danger() {
+    [[ -t 0 ]] || return 1
+    if ((HAVE_GUM)); then gum confirm "$1"; else read -rp "$1 [y/N] " a; [[ $a == [yY]* ]]; fi
+}
+confirm() {
+    if ((ASSUME_YES)); then
+        say "$1 -> yes"
+        return 0
+    fi
+    confirm_danger "$1"
+}
 
 # ── hardware gate ──────────────────────────────────────────────────────────
 product="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)"
@@ -1043,9 +1056,11 @@ mod_5k_preflight() {
     free_gb=$(df --output=avail -BG "$HOME" 2>/dev/null | tail -1 | tr -dc 0-9)
     if (( ${free_gb:-0} >= 8 )); then say "disk space: ${free_gb}G free"
     else warn "only ${free_gb:-?}G free — the kernel source tree needs roughly 8G"; ok=0; fi
-    # A pre-populated tree makes this minutes instead of tens of minutes.
+    # A pre-populated tree or ccache makes this minutes instead of tens of minutes.
     if [[ -d "${HOME}/.cache/kernel-5k-build/linux-${TARGET_KREL%%-*}" ]]; then
         say "kernel source already prepared — build will be quick"
+    elif command -v ccache >/dev/null; then
+        say "ccache present — pkgrel rebuilds reuse cached objects (~1–2 min once warm)"
     else
         say "kernel source will be downloaded (~150M) and built: expect 20-40 min"
     fi
@@ -1268,7 +1283,7 @@ fallback_snapshot() {   # fallback_snapshot "<what is about to change>"
     (( SNAPSHOT_TAKEN )) && return 0
     if ! command -v snapper >/dev/null || ! sudo snapper -c root get-config >/dev/null 2>&1; then
         warn "Snapper is not set up for /: no fallback snapshot can be taken"
-        confirm "Continue without a fallback snapshot?" || return 1
+        confirm_danger "Continue without a fallback snapshot?" || return 1
         SNAPSHOT_TAKEN=1; return 0
     fi
     local n old
@@ -1284,7 +1299,7 @@ fallback_snapshot() {   # fallback_snapshot "<what is about to change>"
             say "fallback snapshot #$n is in the boot menu: Snapshots > $n (\"imac-patcher: before $1\")"
         else
             warn "fallback snapshot #$n has no boot entry yet (limine-snapper-sync; check /boot space)"
-            confirm "Continue anyway?" || return 1
+            confirm_danger "Continue anyway?" || return 1
         fi
     else
         say "fallback snapshot #$n taken (no limine-snapper-sync: it has no boot entry)"
@@ -1365,7 +1380,7 @@ remove_everything() {
     boot_sync_flush || rc=1
     local caches=("${HOME}/.cache/kernel-5k-build" "$CACHE")
     if compgen -G "${HOME}/.cache/kernel-5k-build/*" >/dev/null || compgen -G "${CACHE}/*" >/dev/null; then
-        confirm "Delete the build caches ($(du -sch "${caches[@]}" 2>/dev/null | tail -1 | cut -f1): kernel source, driver source)?" &&
+        confirm_danger "Delete the build caches ($(du -sch "${caches[@]}" 2>/dev/null | tail -1 | cut -f1): kernel source, driver source)?" &&
             sudo rm -rf "${caches[@]}" && say "build caches deleted"
     fi
     say "the fallback snapshots stay in the boot menu (snapper list; snapper delete <n> to drop one)"
@@ -1380,36 +1395,70 @@ refuse_on_snapshot() {
     exit 1
 }
 
+# Parse global flags (--yes/-y, --force) in any position so callers like
+# `dots _ensure imac ... partial --yes` or `imac-patcher -y --refresh` work.
+POS_ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes) ASSUME_YES=1 ;;
+        --force)  ;;
+        *)        POS_ARGS+=("$arg") ;;
+    esac
+done
+set -- "${POS_ARGS[@]}"
+
 case "${1:-}" in
     --status) show_status; exit 0 ;;
+    --refresh)
+        shift
+        set -- --apply partial "$@"
+        ;;
+esac
+
+case "${1:-}" in
     --apply|--remove)
         action="${1#--}"; shift
         refuse_on_snapshot
-        [[ ${1:-} == safe ]] && { set -- ; for m in "${MODULES[@]}"; do [[ $("mod_${m}_tier") == safe ]] && set -- "$@" "$m"; done; }
-        if [[ ${1:-} == all ]]; then
-            [[ -t 0 ]] && { sudo -v || true; }
+        # Most modules need root, and boot's detection reads the ESP: take the
+        # sudo ticket first so it doesn't read as n/a. Only from a terminal when
+        # sudo is not already cached (e.g. inside `omarchy update`): without a
+        # terminal sudo can't ask, and every try counts toward pam_faillock.
+        if [[ -t 0 ]] && ! sudo -n true 2>/dev/null; then
+            sudo true || true
+        fi
+        if [[ $action == apply && ${1:-} == partial ]]; then
+            set --
+            for m in "${MODULES[@]}"; do
+                [[ $("mod_${m}_detect") == partial ]] && set -- "$@" "$m"
+            done
+            if (( ! $# )); then
+                say "all applied modules are up to date for ${TARGET_KREL} — nothing to do"
+                exit 0
+            fi
+            say "drifted modules to refresh for ${TARGET_KREL}: $*"
+        elif [[ ${1:-} == safe ]]; then
+            set --
+            for m in "${MODULES[@]}"; do [[ $("mod_${m}_tier") == safe ]] && set -- "$@" "$m"; done
+        elif [[ ${1:-} == all ]]; then
             if [[ $action == remove ]]; then remove_everything; exit; fi
             set -- "${MODULES[@]}"
         fi
-        (( $# )) || { echo "usage: $0 --${action} <id...|safe|all>   ids: ${MODULES[*]}" >&2; exit 2; }
-        # Most modules need root, and boot's detection reads the ESP: take the
-        # sudo ticket first so it doesn't read as n/a. Only from a terminal:
-        # without one sudo can't ask, and every try counts toward pam_faillock
-        # (10 in a row locks the account). Modules that need no root (vram,
-        # record) run either way.
-        [[ -t 0 ]] && { sudo -v || true; }
+        (( $# )) || { echo "usage: $0 --${action} <id...|partial|safe|all> [--yes]   ids: ${MODULES[*]}" >&2; exit 2; }
+        rc=0
         for id in "$@"; do
-            [[ " ${MODULES[*]} " == *" $id "* ]] || { warn "unknown module: $id"; continue; }
-            run_module "$action" "$id"
+            [[ " ${MODULES[*]} " == *" $id "* ]] || { warn "unknown module: $id"; rc=1; continue; }
+            run_module "$action" "$id" || rc=1
         done
-        boot_sync_flush || exit 1
-        exit 0 ;;
-    --force|"") ;;
-    *) echo "usage: $0 [--status | --apply <id...|safe|all> | --remove <id...|safe|all>]"; exit 2 ;;
+        boot_sync_flush || rc=1
+        exit "$rc" ;;
+    "") ;;
+    *) echo "usage: $0 [--status | --refresh [--yes] | --apply <id...|partial|safe|all> [--yes] | --remove <id...|safe|all>]"; exit 2 ;;
 esac
 
 # ── interactive ────────────────────────────────────────────────────────────
-[[ -t 0 ]] && { sudo -v || true; }
+if [[ -t 0 ]] && ! sudo -n true 2>/dev/null; then
+    sudo true || true
+fi
 show_status
 echo
 booted_from_snapshot && refuse_on_snapshot
@@ -1444,7 +1493,7 @@ case "$sel" in
             select p in "${avail[@]}"; do pick=$p; break; done; fi
         [[ -n ${pick:-} ]] && run_module remove "${pick%% *}" ;;
     "Remove everything")
-        confirm "Remove every change this patcher made (5K, macOS mode, audio, ...)?" && remove_everything ;;
+        confirm_danger "Remove every change this patcher made (5K, macOS mode, audio, ...)?" && remove_everything ;;
     *) exit 0 ;;
 esac
 boot_sync_flush

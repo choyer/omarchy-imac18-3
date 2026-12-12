@@ -259,21 +259,33 @@ prepare_base_patches() {
 		if [[ -n $c_after ]]; then c="$c_after"; break; fi
 	done
 	[[ -n $c ]] || die "linux-omarchy ${KVER}-${rel} (built $(date -d "@$built" '+%F %T')) is not in ${OMARCHY_PKGS_REPO} -- cannot reproduce ${KREL}'s source. Nothing installed."
+	local pb_text skip_globs=() pat
+	pb_text="$("${git[@]}" show "$c:$pb")"
+	# Mirror the kernel-patch skip globs directly from PKGBUILD's prepare()
+	# loop (before `make olddefconfig`), so new prebuilt out-of-tree drivers
+	# (nvidia580, xpadneo, ...) are skipped automatically without editing this
+	# script. Keep known prefixes as a fallback if prepare()'s syntax shifts.
+	mapfile -t skip_globs < <(awk '/^prepare\(\)/{f=1} f&&/make olddefconfig/{exit} f&&/&&[[:space:]]*continue/{print}' <<<"$pb_text" \
+		| grep -oE '[A-Za-z0-9_.*?+-]+\.patch' | grep -vx '\*\.patch' | sort -u)
 	dir="$WORK/omarchy-patches-${c:0:12}"; mkdir -p "$dir"
 	while read -r name; do
-		# Skip out-of-tree driver patches (PKGBUILD prepare() applies these to
-		# their own trees, not to the kernel source).
-		[[ ${name%.zst} == ipu*-*.patch || ${name%.zst} == nvidia*-*.patch || ${name%.zst} == v4l2loopback*-*.patch || ${name%.zst} == openrazer*-*.patch || ${name%.zst} == xpadneo*-*.patch ]] && continue
-		if [[ ! -s $dir/${name%.zst} ]]; then
+		local base="${name%.zst}" skip=0
+		for pat in "${skip_globs[@]}" 'ipu*-*.patch' 'nvidia*-*.patch' 'v4l2loopback*-*.patch' 'openrazer*-*.patch' 'xpadneo*-*.patch'; do
+			[[ -n $pat ]] || continue
+			# shellcheck disable=SC2053
+			if [[ $base == $pat ]]; then skip=1; break; fi
+		done
+		(( skip )) && continue
+		if [[ ! -s $dir/$base ]]; then
 			if [[ $name == *.zst ]]; then
-				"${git[@]}" show "$c:pkgbuilds/linux-omarchy/$name" | zstd -dcq > "$dir/${name%.zst}"
+				"${git[@]}" show "$c:pkgbuilds/linux-omarchy/$name" | zstd -dcq > "$dir/$base"
 			else
 				"${git[@]}" show "$c:pkgbuilds/linux-omarchy/$name" > "$dir/$name"
 			fi || die "could not read ${name} at omarchy-pkgs ${c:0:12}"
 		fi
-		BASE_PATCHES+=("$dir/${name%.zst}")
-	done < <("${git[@]}" show "$c:$pb" | awk '/^source=\(/{f=1;next} f&&/^\)/{exit} f' \
-		| sed 's/#.*//; s/{[^}]*}//g; s/[[:space:]]//g' | grep -E '\.patch(\.zst)?$')
+		BASE_PATCHES+=("$dir/$base")
+	done < <(awk '/^source(_x86_64)?=\(/{f=1;next} f&&/^\)/{f=0;next} f' <<<"$pb_text" \
+		| sed "s/#.*//; s/::.*//; s/['\"]//g; s/{[^}]*}//g; s/[[:space:]]//g" | grep -E '\.patch(\.zst)?$')
 	(( ${#BASE_PATCHES[@]} )) || die "found no patches in linux-omarchy's PKGBUILD at ${c:0:12}"
 	BASE_ID="omarchy-pkgs.${c:0:12}"
 	say "${PKGBASE} ${KVER}-${rel}: source = kernel.org ${KVER} + omarchy-pkgs ${c:0:12} (${#BASE_PATCHES[@]} patches)"
@@ -304,9 +316,46 @@ if [[ ! -d "$SRC" ]]; then
 fi
 cd "$SRC"
 
+# True if a unified diff targets at least one file inside the current kernel
+# tree (or creates a new file under an existing top-level kernel directory).
+# Out-of-tree driver patches bundled in linux-omarchy (nvidia, ipu7, xpadneo,
+# ...) reference paths absent from the kernel tree and are skipped safely here;
+# the header-parity check below still aborts if any real kernel header differs.
+patch_targets_kernel_tree() {
+	local p="$1" line path saw_minus=0
+	while IFS= read -r line; do
+		if [[ $line == '--- '* ]]; then
+			path="${line#--- }"
+			path="${path%%$'\t'*}"
+			path="${path%% *}"
+			[[ $path == /dev/null ]] && continue
+			saw_minus=1
+			path="${path#a/}"
+			[[ -e $path ]] && return 0
+		fi
+	done < "$p"
+	if (( ! saw_minus )); then
+		while IFS= read -r line; do
+			if [[ $line == '+++ '* ]]; then
+				path="${line#+++ }"
+				path="${path%%$'\t'*}"
+				path="${path%% *}"
+				[[ $path == /dev/null ]] && continue
+				path="${path#b/}"
+				[[ $path == */* && -d "${path%%/*}" ]] && return 0
+			fi
+		done < "$p"
+	fi
+	return 1
+}
+
 if [[ -n $BASE_ID && ! -e "$STAMPDIR/$BASE_ID" ]]; then
 	say "applying the ${PKGBASE} patch set under ours (${#BASE_PATCHES[@]} patches)"
 	for p in "${BASE_PATCHES[@]}"; do
+		if ! patch_targets_kernel_tree "$p"; then
+			say "skipping out-of-tree patch $(basename "$p") (targets not in kernel tree)"
+			continue
+		fi
 		patch -Np1 --fuzz=0 --quiet < "$p" || die "$(basename "$p") from ${BASE_ID} did not apply to ${KVER}. Nothing installed."
 	done
 	mkdir -p "$STAMPDIR"; touch "$STAMPDIR/$BASE_ID"
@@ -385,12 +434,36 @@ fi
 say "headers match ${KREL} exactly"
 
 # ── build just the amdgpu module ───────────────────────────────────────────
+MAKE_CC_ARGS=()
+USE_CCACHE=0
+if [[ ${IMAC5K_CCACHE:-1} != 0 ]] && command -v ccache >/dev/null; then
+	USE_CCACHE=1
+	export CCACHE_DIR="${IMAC5K_CCACHE_DIR:-$WORK/ccache}"
+	export CCACHE_BASEDIR="$WORK/$SRC"
+	export CCACHE_SLOPPINESS="include_file_mtime,time_macros"
+	export CCACHE_MAXSIZE="${IMAC5K_CCACHE_MAXSIZE:-4G}"
+	if [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]]; then
+		sudo -u "$SUDO_USER" mkdir -p "$CCACHE_DIR" 2>/dev/null || mkdir -p "$CCACHE_DIR"
+	else
+		mkdir -p "$CCACHE_DIR"
+	fi
+	MAKE_CC_ARGS=(CC="ccache gcc" HOSTCC=gcc)
+	say "ccache enabled ($CCACHE_DIR) — unchanged files reuse cached objects"
+fi
+
 say "preparing build (fast)"
-make modules_prepare >/dev/null
-say "building amdgpu module — this is the slow part (~20-40 min)"
-make -j"$(nproc)" M=drivers/gpu/drm/amd/amdgpu modules \
-	|| make -j"$(nproc)" drivers/gpu/drm/amd/amdgpu/amdgpu.ko \
+make "${MAKE_CC_ARGS[@]}" modules_prepare >/dev/null
+if (( USE_CCACHE )); then
+	say "building amdgpu module (with ccache: ~1–2 min on warm cache, ~20–40 min cold)"
+else
+	say "building amdgpu module — this is the slow part (~20-40 min; install ccache to speed up pkgrel rebuilds)"
+fi
+make -j"$(nproc)" "${MAKE_CC_ARGS[@]}" M=drivers/gpu/drm/amd/amdgpu modules \
+	|| make -j"$(nproc)" "${MAKE_CC_ARGS[@]}" drivers/gpu/drm/amd/amdgpu/amdgpu.ko \
 	|| die "module build failed"
+if (( USE_CCACHE )) && [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]]; then
+	chown -R "$SUDO_USER:" "$CCACHE_DIR" 2>/dev/null || true
+fi
 
 BUILT="$(find drivers/gpu/drm/amd/amdgpu -name amdgpu.ko | head -1)"
 [[ -f "$BUILT" ]] || die "built amdgpu.ko not found"
