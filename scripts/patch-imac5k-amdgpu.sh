@@ -321,31 +321,36 @@ cd "$SRC"
 # Out-of-tree driver patches bundled in linux-omarchy (nvidia, ipu7, xpadneo,
 # ...) reference paths absent from the kernel tree and are skipped safely here;
 # the header-parity check below still aborts if any real kernel header differs.
+# Strip one leading path component just like `patch -p1`, so non-a/b prefixes
+# (such as git diff.mnemonicPrefix c/ and i/) match the kernel tree properly.
 patch_targets_kernel_tree() {
-	local p="$1" line path saw_minus=0
+	local p="$1" line path prev_devnull=0
 	while IFS= read -r line; do
 		if [[ $line == '--- '* ]]; then
 			path="${line#--- }"
 			path="${path%%$'\t'*}"
 			path="${path%% *}"
-			[[ $path == /dev/null ]] && continue
-			saw_minus=1
-			path="${path#a/}"
+			path="${path#\"}"; path="${path%\"}"
+			if [[ $path == /dev/null ]]; then
+				prev_devnull=1
+				continue
+			fi
+			prev_devnull=0
+			[[ $path == */* ]] && path="${path#*/}"
 			[[ -e $path ]] && return 0
+		elif (( prev_devnull )) && [[ $line == '+++ '* ]]; then
+			prev_devnull=0
+			path="${line#+++ }"
+			path="${path%%$'\t'*}"
+			path="${path%% *}"
+			path="${path#\"}"; path="${path%\"}"
+			[[ $path == /dev/null ]] && continue
+			[[ $path == */* ]] && path="${path#*/}"
+			[[ $path == */* && -d "${path%%/*}" ]] && return 0
+		else
+			prev_devnull=0
 		fi
 	done < "$p"
-	if (( ! saw_minus )); then
-		while IFS= read -r line; do
-			if [[ $line == '+++ '* ]]; then
-				path="${line#+++ }"
-				path="${path%%$'\t'*}"
-				path="${path%% *}"
-				[[ $path == /dev/null ]] && continue
-				path="${path#b/}"
-				[[ $path == */* && -d "${path%%/*}" ]] && return 0
-			fi
-		done < "$p"
-	fi
 	return 1
 }
 
